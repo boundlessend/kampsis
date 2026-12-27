@@ -65,7 +65,7 @@ esac
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' $app/Contents/Info.plist)
 mkdir -p $root/dist
 archive=$root/dist/Kampsis-v$version-macos-arm64$suffix.zip
-[[ ! -e $archive ]] || { print -u2 "архив уже существует: $archive"; exit 2 }
+[[ ! -e $archive && ! -e $archive.sha256 ]] || { print -u2 "архив или контрольная сумма уже существует: $archive"; exit 2 }
 ditto -c -k --norsrc --noextattr --keepParent $app $archive
 (cd ${archive:h} && shasum -a 256 ${archive:t} > ${archive:t}.sha256)
 print "Готово: $archive"

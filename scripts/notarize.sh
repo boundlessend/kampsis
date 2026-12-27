@@ -7,7 +7,7 @@ set -euo pipefail
 archive=${1:A}
 [[ -f $archive && $archive == *-unnotarized.zip ]] || { print -u2 "нужен архив из scripts/build.sh developer-id, получено $archive"; exit 2 }
 output=${archive%-unnotarized.zip}-notarized.zip
-[[ ! -e $output ]] || { print -u2 "архив уже существует: $output"; exit 2 }
+[[ ! -e $output && ! -e $output.sha256 ]] || { print -u2 "архив или контрольная сумма уже существует: $output"; exit 2 }
 
 stage=$(mktemp -d ${TMPDIR:-/tmp}/KampsisNotarize.XXXXXX)
 ditto -x -k $archive $stage

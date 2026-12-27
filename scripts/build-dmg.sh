@@ -15,7 +15,14 @@ command -v uv >/dev/null || { print -u2 'для сборки DMG нужен uv: 
 
 stage=$(mktemp -d ${TMPDIR:-/tmp}/KampsisDMG.XXXXXX)
 mountpoint=$stage/mounted
-trap '[[ -d $mountpoint/Kampsis.app ]] && hdiutil detach -quiet $mountpoint' EXIT
+mounted=0
+detach_image() {
+  if (( mounted )); then
+    hdiutil detach -quiet "$mountpoint" || { print -u2 "Не удалось отключить образ: $mountpoint"; return 1; }
+    mounted=0
+  fi
+}
+trap 'detach_image' EXIT
 
 ditto -x -k $archive $stage/source
 app=$stage/source/Kampsis.app
@@ -34,6 +41,7 @@ hdiutil verify -quiet $stage/Kampsis.dmg
 
 mkdir $mountpoint
 hdiutil attach -readonly -nobrowse -quiet -mountpoint $mountpoint $stage/Kampsis.dmg
+mounted=1
 $root/scripts/verify-release-signature.sh $mountpoint/Kampsis.app
 changes=$(/usr/bin/rsync -rlcn --delete --itemize-changes $app/ $mountpoint/Kampsis.app/)
 [[ -z $changes ]] || { print -u2 "приложение в образе отличается от архива: $changes"; exit 2 }
@@ -43,7 +51,7 @@ changes=$(/usr/bin/rsync -rlcn --delete --itemize-changes $app/ $mountpoint/Kamp
 }
 cmp $root/installer/dmg/guide.html $mountpoint/Install.html
 [[ -f $mountpoint/.DS_Store ]] || { print -u2 'в образе нет раскладки окна Finder'; exit 2 }
-hdiutil detach -quiet $mountpoint
+detach_image
 
 mv $stage/Kampsis.dmg $image
 (cd ${image:h} && shasum -a 256 ${image:t} > ${image:t}.sha256)
