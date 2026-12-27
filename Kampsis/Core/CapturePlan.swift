@@ -45,7 +45,7 @@ let invisibleProgress = 0.001
 /// захват допустим: эффект включён, доступ есть, Mac не спит и крышка в рабочем диапазоне
 func captureAllowed(_ snapshot: EffectSnapshot) -> Bool {
     guard snapshot.isOn, snapshot.screenAccess, !snapshot.suspended, snapshot.builtInDisplay,
-          let captureMode = snapshot.captureMode else { return false }
+          let captureMode = snapshot.captureMode, captureMode.usesImage else { return false }
     if snapshot.demo { return true }
     guard let angle = snapshot.measuredAngle, angle.isFinite else { return false }
     guard angle > lidShutAngle else { return false }
@@ -83,7 +83,12 @@ private func planWindDown(_ snapshot: EffectSnapshot) -> [EffectCommand] {
     case .starting, .running:
         let lidShut = snapshot.measuredAngle.map { $0 <= lidShutAngle } ?? false
         let final = !snapshot.isOn || !snapshot.screenAccess || snapshot.suspended || lidShut || snapshot.captureFailed
-        if final { return [.endCapture] }
+        if final || snapshot.captureMode == .snapshot { return [.endCapture] }
         return snapshot.stopScheduled ? [] : [.scheduleStop]
     }
+}
+
+/// режим без кадров работает при выключенном доступе к записи экрана
+func shadeOpacity(progress: Double, settings: EffectSettings) -> Double {
+    pacedProgress(progress, pace: settings.pace) * settings.dimming
 }

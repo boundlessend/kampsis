@@ -173,7 +173,7 @@ private final class LidPoller: @unchecked Sendable {
     }
 
     private func fail(_ explanation: String) {
-        sensorLog.warning("lid sensor unavailable: \(explanation, privacy: .public)")
+        sensorLog.warning("lid sensor unavailable")
         _ = disconnect()
         onMain { [deliverStatus] in deliverStatus(.unavailable(explanation)) }
     }

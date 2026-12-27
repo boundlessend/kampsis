@@ -36,7 +36,7 @@ func chimeWAV() -> Data {
             self.player = player
             player.play()
         } catch {
-            Self.log.error("chime not played: \(error.localizedDescription, privacy: .public)")
+            Self.log.error("chime not played: code=\((error as NSError).code, privacy: .public)")
         }
     }
 }

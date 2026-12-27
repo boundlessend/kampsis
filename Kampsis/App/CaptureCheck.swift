@@ -12,6 +12,11 @@ private let measuringWindow = 1.0
 /// запускается как `Kampsis.app/Contents/MacOS/Kampsis --capture-check`
 @MainActor func runCaptureCheck() async -> Int32 {
     print("Kampsis \(AppIdentity.version) (\(AppIdentity.build)), bundle \(Bundle.main.bundleIdentifier ?? "unknown")")
+    guard EffectController.shared.state.captureMode != .dimOnly,
+          !ProcessInfo.processInfo.arguments.contains(CaptureMode.dimOnly.rawValue) else {
+        print("Dim Only does not capture screen images")
+        return 2
+    }
     print("screen recording access: \(CGPreflightScreenCaptureAccess() ? "granted" : "missing")")
     guard let screen = ScreenStream.builtInDisplay() else {
         print("FAIL: no active built-in display")

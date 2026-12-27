@@ -34,6 +34,38 @@ func initialPreviewAngle(fadeOutAngle: Double) -> Double {
     private static let menuBarIconKey = "shows-menu-bar-icon"
     private static let captureModeKey = "capture-mode"
 
+    private static let stylesKey = "saved-looks-v1"
+    private static let pauseKey = "screen-capture-stopped-by-user"
+    private(set) var savedLooks: [SavedLook] = []
+    private(set) var savedLooksProblem: String?
+    var capturePausedByUser: Bool {
+        didSet { store.set(capturePausedByUser, forKey: Self.pauseKey) }
+    }
+    var needsImage: Bool { captureMode?.usesImage == true }
+    var hasRequiredAccess: Bool { captureMode == .dimOnly || screenAccess }
+
+    func saveLook(named name: String) throws {
+        let look = SavedLook(name: name, settings: settings)
+        guard look.valid else { throw SavedLookFailure.name }
+        guard !savedLooks.contains(where: { $0.id == look.id }) else { throw SavedLookFailure.duplicate }
+        try persistLooks(savedLooks + [look])
+    }
+
+    func removeLook(_ look: SavedLook) throws {
+        try persistLooks(savedLooks.filter { $0.id != look.id })
+    }
+
+    func applyLook(_ look: SavedLook) {
+        guard settingsProblem == nil, !captureLaunchPending, savedLooks.contains(look) else { return }
+        settings = look.applied(to: settings)
+    }
+
+    private func persistLooks(_ values: [SavedLook]) throws {
+        guard savedLooksProblem == nil else { throw SavedLookFailure.unavailable }
+        store.set(try JSONEncoder().encode(values), forKey: Self.stylesKey)
+        savedLooks = values
+    }
+
     var showsDockIcon: Bool {
         didSet {
             store.set(showsDockIcon, forKey: Self.dockIconKey)
@@ -46,11 +78,13 @@ func initialPreviewAngle(fadeOutAngle: Double) -> Double {
     var showsCaptureIndicator: Bool {
         didSet { store.set(showsCaptureIndicator, forKey: CaptureLaunch.preferenceKey) }
     }
+    @ObservationIgnored private var previousModeValue: Any?
     var captureMode: CaptureMode? {
         didSet {
             guard captureMode != oldValue else { return }
+            previousModeValue = store.object(forKey: Self.captureModeKey)
             if let captureMode { store.set(captureMode.rawValue, forKey: Self.captureModeKey) }
-            onCaptureModeChange?()
+            onCaptureModeChange?(oldValue)
         }
     }
     var captureModeProblem: String? {
@@ -60,8 +94,23 @@ func initialPreviewAngle(fadeOutAngle: Double) -> Double {
     var captureLaunchPending = false
     var captureLaunchProblem: String?
     var settingsProblem: String?
-    var wantsTerminalCapture: Bool { !showsCaptureIndicator && captureMode != nil && captureMode != .snapshot }
-    var canUseEffect: Bool { captureMode != nil && settingsProblem == nil && !captureLaunchPending }
+    var wantsTerminalCapture: Bool { !showsCaptureIndicator && captureMode?.supportsTerminal == true }
+    var canUseEffect: Bool {
+        captureMode != nil && settingsProblem == nil && captureStopProblem == nil && !captureLaunchPending
+    }
+    func restoreLaunch(previousIndicator: Bool?, previousMode: CaptureMode?, reason: String) {
+        if let previousIndicator {
+            showsCaptureIndicator = previousIndicator
+        } else {
+            if captureMode == .dimOnly && previousMode?.usesImage == true { capturePausedByUser = true }
+            let previousValue = previousModeValue
+            captureMode = previousMode
+            if previousMode == nil { store.set(previousValue, forKey: Self.captureModeKey) }
+        }
+        captureLaunchProblem = reason
+        captureLaunchPending = false
+    }
+
     var settings: EffectSettings {
         didSet {
             guard settingsProblem == nil, settings != oldValue else { return }
@@ -84,7 +133,13 @@ func initialPreviewAngle(fadeOutAngle: Double) -> Double {
     var loginNeedsApproval = false
     var loginProblem: String?
     var pointerProblem: String?
-    var problem: String?
+    var previewProblem: String?
+    var captureStopProblem: (any Error)?
+    private var effectProblem: String?
+    var problem: String? {
+        get { captureStopProblem == nil ? effectProblem : CaptureFailure.stillStopping.localizedDescription }
+        set { effectProblem = newValue }
+    }
     var shortcutProblem: String?
 
     /// сбрасывает живое превью вместе с остановкой датчика
@@ -98,13 +153,24 @@ func initialPreviewAngle(fadeOutAngle: Double) -> Double {
     @ObservationIgnored var lidEstimate = LidEstimate.unknown
     @ObservationIgnored var onDockIconChange: ((Bool) -> Void)?
     @ObservationIgnored var onCaptureIndicatorChange: ((Bool) -> Void)?
-    @ObservationIgnored var onCaptureModeChange: (() -> Void)?
-    @ObservationIgnored var onCaptureRouteChange: (() -> Void)?
+    @ObservationIgnored var onCaptureModeChange: ((CaptureMode?) -> Void)?
+    @ObservationIgnored var onCaptureRouteChange: ((CaptureMode?) -> Void)?
     @ObservationIgnored var onSettingsChange: ((EffectSettings, EffectSettings) -> Void)?
     @ObservationIgnored private let store: UserDefaults
 
     init(store: UserDefaults) {
         self.store = store
+        capturePausedByUser = store.bool(forKey: Self.pauseKey)
+        if store.object(forKey: Self.stylesKey) != nil {
+            do {
+                guard let data = store.data(forKey: Self.stylesKey) else { throw SavedLookFailure.unavailable }
+                let styles = try JSONDecoder().decode([SavedLook].self, from: data)
+                guard styles.allSatisfy(\.valid), Set(styles.map(\.id)).count == styles.count else { throw SavedLookFailure.unavailable }
+                savedLooks = styles
+            } catch {
+                savedLooksProblem = SavedLookFailure.unavailable.localizedDescription
+            }
+        }
         showsDockIcon = store.bool(forKey: Self.dockIconKey)
         showsMenuBarIcon = store.object(forKey: Self.menuBarIconKey) == nil || store.bool(forKey: Self.menuBarIconKey)
         if store.object(forKey: Self.captureModeKey) == nil {
@@ -145,11 +211,14 @@ func initialPreviewAngle(fadeOutAngle: Double) -> Double {
     }
 
     var statusLine: String {
-        if settingsProblem != nil || captureModeProblem != nil { return String(localized: "Needs attention") }
-        if !settings.isOn { return String(localized: "Off") }
+        if settingsProblem != nil || captureModeProblem != nil || captureStopProblem != nil {
+            return String(localized: "Needs attention")
+        }
+        if !settings.isOn && !demoRunning { return String(localized: "Off") }
         if suspended { return String(localized: "Mac is asleep or locked") }
-        if !screenAccess { return String(localized: "No screen access") }
-        if problem != nil || captureModeProblem != nil { return String(localized: "Needs attention") }
+        if needsImage && capturePausedByUser { return String(localized: "Capture paused. Click Check Again to resume.") }
+        if !hasRequiredAccess { return String(localized: "No screen access") }
+        if problem != nil || previewProblem != nil || captureModeProblem != nil { return String(localized: "Needs attention") }
         if demoRunning { return String(localized: "Demo running") }
         if !sensorReady { return String(localized: "Sensor unavailable") }
         if overlayShown { return String(localized: "Effect on screen") }

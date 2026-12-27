@@ -20,7 +20,9 @@ enum SceneID {
         guard let domain = Bundle.main.bundleIdentifier else {
             preconditionFailure("у приложения нет bundle identifier")
         }
-        prepareAppLanguage(in: .standard, domain: domain)
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            prepareAppLanguage(in: .standard, domain: domain)
+        }
         controller = EffectController.shared
     }
 
@@ -85,7 +87,9 @@ private struct WindowCommands: Commands {
             || ProcessInfo.processInfo.arguments.contains("--background-launch")
         let state = EffectController.shared.state
         state.onCaptureIndicatorChange = { [weak self] shown in self?.changeCaptureIndicator(shown) }
-        state.onCaptureRouteChange = { [weak self] in self?.restartForCaptureRoute(previousIndicator: nil) }
+        state.onCaptureRouteChange = { [weak self] mode in
+            self?.restartForCaptureRoute(previousIndicator: nil, previousMode: mode)
+        }
         if !ProcessInfo.processInfo.arguments.contains("--launch-parent"), !state.wantsTerminalCapture,
            !CaptureLaunch.isTerminalSession {
             if ProcessInfo.processInfo.arguments.contains("--capture-check") {
@@ -151,7 +155,8 @@ private struct WindowCommands: Commands {
     /// запускает эффект только после передачи управления новому экземпляру
     private func startApplication() {
         let controller = EffectController.shared
-        if CaptureLaunch.isTerminalSession, !CGPreflightScreenCaptureAccess() {
+        if controller.state.needsImage, !controller.state.capturePausedByUser,
+           CaptureLaunch.isTerminalSession, !CGPreflightScreenCaptureAccess() {
             if !CGRequestScreenCaptureAccess() { controller.openScreenCaptureSettings() }
         }
         controller.state.onDockIconChange = { [weak self] shown in self?.applyDockVisibility(shown) }
@@ -176,7 +181,7 @@ private struct WindowCommands: Commands {
         restartForCaptureRoute(previousIndicator: previous)
     }
 
-    private func restartForCaptureRoute(previousIndicator: Bool?) {
+    private func restartForCaptureRoute(previousIndicator: Bool?, previousMode: CaptureMode? = nil) {
         let controller = EffectController.shared
         let state = controller.state
         guard state.wantsTerminalCapture != state.usesTerminalCapture, !state.captureLaunchPending else { return }
@@ -190,9 +195,8 @@ private struct WindowCommands: Commands {
                 try await CaptureLaunch.restart(via: route, background: false) { try await controller.stop() }
                 NSApp.terminate(nil)
             } catch {
-                if let previousIndicator { state.showsCaptureIndicator = previousIndicator }
-                state.captureLaunchPending = false
-                state.captureLaunchProblem = error.localizedDescription
+                state.restoreLaunch(previousIndicator: previousIndicator, previousMode: previousMode,
+                                    reason: error.localizedDescription)
                 controller.start()
             }
         }

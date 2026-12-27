@@ -83,6 +83,7 @@ enum CaptureRecovery: Equatable, Sendable {
 struct CaptureTrouble: LocalizedError, Equatable, Sendable {
     let message: String
     let recovery: CaptureRecovery
+    var stoppedByUser = false
     var errorDescription: String? { message }
 }
 
@@ -105,7 +106,7 @@ func captureTrouble(_ code: SCStreamError.Code, systemMessage: String) -> Captur
     case .userDeclined, .missingEntitlements:
         CaptureTrouble(message: String(localized: "macOS didn’t allow screen recording."), recovery: .blocked)
     case .userStopped:
-        CaptureTrouble(message: String(localized: "Screen capture was stopped from the menu bar."), recovery: .blocked)
+        CaptureTrouble(message: String(localized: "Screen capture was stopped from the menu bar."), recovery: .blocked, stoppedByUser: true)
     case .noDisplayList, .noWindowList, .noCaptureSource:
         CaptureTrouble(message: String(localized: "macOS has no display to capture right now."), recovery: .blocked)
     case .systemStoppedStream:
@@ -156,6 +157,7 @@ func capturableWindowIDs(_ windowNumbers: [Int]) -> Set<CGWindowID> {
 
     /// окна `showing` остаются на снимке, хотя остальные окна приложения исключены
     func start(mode: CaptureMode, showing windows: [NSWindow], onStop: @escaping @MainActor @Sendable (CaptureTrouble) -> Void) async throws {
+        guard mode.usesImage else { throw CaptureTrouble(message: mode.summary, recovery: .blocked) }
         guard session == nil else { throw CaptureFailure.stillStopping }
         let deadline = ContinuousClock.now + Self.startTimeout
         guard let screen = Self.builtInDisplay(), let displayID = Self.displayID(of: screen) else {
@@ -392,7 +394,7 @@ private final class FrameReceiver: NSObject, SCStreamOutput, SCStreamDelegate, S
         let trouble = captureTrouble(error)
         captureLog.error("""
         capture stream stopped: recovery=\(String(describing: trouble.recovery), privacy: .public) \
-        message=\(trouble.message, privacy: .public) raw=\(error.localizedDescription, privacy: .public)
+        code=\((error as NSError).code, privacy: .public)
         """)
         DispatchQueue.main.async { [onStop] in MainActor.assumeIsolated { onStop(trouble) } }
     }

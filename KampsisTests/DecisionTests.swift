@@ -1,3 +1,4 @@
+import AppKit
 import ScreenCaptureKit
 import Carbon
 import Testing
@@ -56,6 +57,124 @@ struct DecisionTests {
         #expect(!captureAllowed(with { $0.screenAccess = false; $0.demo = true }))
         #expect(!captureAllowed(with { $0.suspended = true; $0.demo = true }))
         #expect(!captureAllowed(with { $0.builtInDisplay = false; $0.demo = true }))
+    }
+
+    @Test func freshSnapshotAfterCrossingThreshold() {
+        for phase in [CapturePhase.starting, .running] {
+            let atBoundary = with {
+                $0.captureMode = .snapshot
+                $0.phase = phase
+                $0.progress = 0
+                $0.measuredAngle = $0.fadeOutAngle
+                $0.hasFrame = phase == .running
+            }
+            #expect(planEffect(atBoundary) == [.endCapture])
+        }
+        #expect(planEffect(with { $0.captureMode = .snapshot; $0.phase = .stopping }) == [])
+        #expect(planEffect(with { $0.captureMode = .snapshot }) == [.beginCapture])
+    }
+
+    @Test func dimOnlyNeverRequestsCaptureAndFollowsPace() {
+        for demo in [true, false] {
+            let dim = with { $0.captureMode = .dimOnly; $0.demo = demo }
+            #expect(!captureAllowed(dim))
+            #expect(planEffect(dim).isEmpty)
+        }
+        var settings = EffectSettings.standard
+        settings.dimming = 0.8
+        #expect(shadeOpacity(progress: 0, settings: settings) == 0)
+        #expect(shadeOpacity(progress: 0.5, settings: settings) == 0.4)
+        settings.pace = -1
+        #expect(shadeOpacity(progress: 0.5, settings: settings) > 0.4)
+        #expect(shadeOpacity(progress: 1, settings: settings) == 0.8)
+    }
+
+    @MainActor private final class ForbiddenCapture: ScreenCapturing {
+        var frames: FrameSlot { Issue.record("unexpected frames"); return FrameSlot() }
+        var hasScreenAccess: Bool { Issue.record("unexpected access check"); return false }
+        var isStreaming: Bool { Issue.record("unexpected stream"); return false }
+        func start(mode: CaptureMode, showing windows: [NSWindow], onStop: @escaping @MainActor @Sendable (CaptureTrouble) -> Void) async throws {
+            Issue.record("unexpected capture")
+        }
+        func freeze() async throws { Issue.record("unexpected freeze") }
+        func stop() async throws { Issue.record("unexpected stop") }
+    }
+
+    @MainActor private final class SlowStop: ScreenCapturing {
+        var frames: FrameSlot { Issue.record("unexpected frames"); return FrameSlot() }
+        var hasScreenAccess: Bool { Issue.record("unexpected access check"); return false }
+        private(set) var isStreaming = true
+        private(set) var stops = 0
+        func start(mode: CaptureMode, showing windows: [NSWindow], onStop: @escaping @MainActor @Sendable (CaptureTrouble) -> Void) async throws {
+            Issue.record("unexpected capture")
+        }
+        func freeze() async throws { Issue.record("unexpected freeze") }
+        func stop() async throws {
+            stops += 1
+            if stops < 3 { throw CaptureFailure.timedOut(.stop) }
+            isStreaming = false
+        }
+    }
+
+    @Test @MainActor func dimOnlyWaitsForConfirmedStopAcrossFailureAndRetry() async throws {
+        let suite = "KampsisTests.\(UUID().uuidString)"
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let stream = SlowStop()
+        let controller = EffectController(store: prefs, stream: stream, hasBuiltInDisplay: { true })
+        let state = controller.state
+        state.settings.isOn = false
+        state.captureMode = .live
+        state.captureMode = .dimOnly
+        await controller.stopPreviousStream()
+        let problem = try #require(state.problem)
+        #expect(controller.phase == .stopping && !state.canUseEffect && stream.isStreaming)
+        controller.receiveSleepEvent(.displaySleeping(true))
+        controller.receiveSleepEvent(.displaySleeping(false))
+        controller.beginDemo()
+        #expect(!state.demoRunning && !state.overlayShown && state.problem == problem)
+        controller.retry()
+        controller.beginDemo()
+        #expect(!state.demoRunning && state.problem == problem)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while stream.stops < 2 && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(stream.stops == 2 && controller.phase == .stopping)
+        #expect(!state.canUseEffect && state.problem == problem)
+        controller.retry()
+        while controller.phase != .idle && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(!stream.isStreaming && stream.stops == 3 && state.problem == nil)
+        #expect(state.canUseEffect && controller.phase == .idle)
+        controller.beginDemo()
+        #expect(state.demoRunning)
+        controller.endDemo()
+    }
+
+    @Test @MainActor func dimOnlyPreviewDoesNotPersistDemoOrReadCapture() throws {
+        let suite = "KampsisTests.\(UUID().uuidString)"
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let controller = EffectController(store: prefs, stream: ForbiddenCapture(), hasBuiltInDisplay: { true })
+        let state = controller.state
+        state.captureMode = .dimOnly
+        state.settings.isOn = false
+        state.showsCaptureIndicator = false
+        #expect(!state.wantsTerminalCapture && state.hasRequiredAccess)
+        let unavailable = EffectController(store: prefs, stream: ForbiddenCapture(), hasBuiltInDisplay: { false })
+        unavailable.beginDemo()
+        #expect(!unavailable.state.demoRunning && unavailable.state.problem != nil)
+        controller.beginDemo()
+        #expect(state.demoRunning)
+        #expect(!controller.diagnosticsReport().streaming)
+        let relaunched = AppState(store: prefs)
+        #expect(!relaunched.settings.isOn && relaunched.captureMode == .dimOnly)
+        controller.endDemo()
+        #expect(!state.settings.isOn && !state.demoRunning)
+        let stopped = captureTrouble(.userStopped, systemMessage: "")
+        #expect(stopped.stoppedByUser)
+        state.capturePausedByUser = stopped.stoppedByUser
+        controller.receiveSleepEvent(.displaySleeping(true))
+        controller.receiveSleepEvent(.displaySleeping(false))
+        #expect(AppState(store: prefs).capturePausedByUser)
     }
 
     @Test func movingLidStartsCaptureOnce() {

@@ -36,7 +36,7 @@ struct EffectWindow: View {
             Toggle("Effect", isOn: $state.settings.isOn)
                 .toggleStyle(.switch)
                 .controlSize(.small)
-                .disabled(!state.canUseEffect)
+                .disabled(!state.canUseEffect || state.demoRunning)
             Divider()
                 .frame(height: 18)
                 .padding(.horizontal, 6)
@@ -120,7 +120,7 @@ private struct PreviewColumn: View {
 
     @ViewBuilder private var demoRow: some View {
         HStack(spacing: 12) {
-            if state.screenAccess {
+            if state.hasRequiredAccess && !(state.needsImage && state.capturePausedByUser) {
                 Button {
                     if state.demoRunning { controller.endDemo() } else { controller.beginDemo() }
                 } label: {
@@ -142,7 +142,9 @@ private struct PreviewColumn: View {
                 }
                 .font(.callout)
                 .foregroundStyle(.secondary)
-            } else {
+            } else if state.capturePausedByUser && state.needsImage {
+                Button("Check Again") { controller.retry() }
+            } else if state.needsImage {
                 Button("Allow Screen Access…") { controller.requestScreenAccess() }
                     .buttonStyle(.glassProminent)
                     .controlSize(.large)
@@ -162,7 +164,7 @@ private struct PreviewColumn: View {
             }
             .font(.callout)
             .fixedSize(horizontal: false, vertical: true)
-        } else if let problem = state.problem {
+        } else if let problem = state.problem ?? state.previewProblem {
             VStack(alignment: .leading, spacing: 4) {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 Button("Check Again") { controller.retry() }.buttonStyle(.link)
@@ -188,6 +190,7 @@ private struct EffectInspector: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
+            StyleLibrary(state: state)
             Text("Style").font(.headline)
             HStack(spacing: 8) {
                 ForEach(Look.allCases) { look in
@@ -204,8 +207,10 @@ private struct EffectInspector: View {
 
             Divider()
             VStack(spacing: 16) {
-                percentSlider("Bend", value: $state.settings.bend)
-                percentSlider("Blur", value: $state.settings.blur)
+                if state.needsImage {
+                    percentSlider("Bend", value: $state.settings.bend)
+                    percentSlider("Blur", value: $state.settings.blur)
+                }
                 percentSlider("Dimming", value: $state.settings.dimming)
             }
 
@@ -267,6 +272,56 @@ private struct EffectInspector: View {
                 .accessibilityLabel(title)
                 .accessibilityValue("\(Int((value.wrappedValue * 100).rounded())) percent")
         }
+    }
+}
+
+private struct StyleLibrary: View {
+    let state: AppState
+    @State private var name = ""
+    @State private var saving = false
+    @State private var removing: SavedLook?
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Menu("My Styles") {
+                    ForEach(state.savedLooks) { look in
+                        Button { state.applyLook(look) } label: { Text(verbatim: look.name) }
+                    }
+                    Divider()
+                    Menu("Delete Style") {
+                        ForEach(state.savedLooks) { look in
+                            Button { removing = look } label: { Text(verbatim: look.name) }
+                        }
+                    }
+                }
+                .disabled(state.savedLooks.isEmpty)
+                Button("Save Style…") { name = ""; problem = nil; saving = true }
+                    .disabled(state.savedLooksProblem != nil)
+            }
+            if let message = problem ?? state.savedLooksProblem {
+                Text(message).font(.callout).foregroundStyle(.orange)
+            }
+        }
+        .alert("Save Style", isPresented: $saving) {
+            TextField("Style name", text: $name)
+            Button("Save") {
+                do { try state.saveLook(named: name) }
+                catch { problem = error.localizedDescription }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Saves bend, blur, dimming and timing. Other settings stay unchanged.")
+        }
+        .alert("Delete Style?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+               presenting: removing) { look in
+            Button("Delete", role: .destructive) {
+                do { try state.removeLook(look); problem = nil }
+                catch { problem = error.localizedDescription }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { look in Text(verbatim: look.name) }
     }
 }
 

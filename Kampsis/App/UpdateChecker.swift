@@ -6,6 +6,7 @@ import os
 @MainActor @Observable final class UpdateChecker {
     private static let log = Logger(subsystem: "io.github.boundlessend.kampsis", category: "updates")
     private static let automaticKey = "automatic-update-checks"
+    private static let availableTagKey = "available-release-tag"
     private static let lastCheckKey = "last-update-check"
     private static let checkInterval: TimeInterval = 24 * 60 * 60
     private static let wakeInterval: Duration = .seconds(60 * 60)
@@ -24,6 +25,13 @@ import os
         self.installedVersion = installedVersion
         self.store = store
         checksAutomatically = store.bool(forKey: Self.automaticKey)
+        if let tag = store.string(forKey: Self.availableTagKey),
+           case let .success(client) = releases, let page = client.releasePage(for: tag),
+           let current = SemanticVersion(installedVersion), let latest = SemanticVersion(tag), latest > current {
+            availableRelease = PublishedRelease(tagName: tag, pageURL: page, notes: nil)
+        } else {
+            store.removeObject(forKey: Self.availableTagKey)
+        }
     }
 
     func start(background: Bool = false) {
@@ -99,16 +107,22 @@ import os
         } catch is CancellationError {
             return
         } catch {
-            Self.log.warning("background update check failed: \(error.localizedDescription, privacy: .public)")
+            Self.log.warning("background update check failed: code=\((error as NSError).code, privacy: .public)")
         }
     }
 
-    private func fetchVerdict() async throws -> UpdateVerdict {
+    func fetchVerdict() async throws -> UpdateVerdict {
         let latest = try await releases.get().latest()
         try Task.checkCancellation()
         let verdict = try updateVerdict(installed: installedVersion, latest: latest)
         store.set(Date(), forKey: Self.lastCheckKey)
-        if case .available = verdict { availableRelease = latest } else { availableRelease = nil }
+        if case .available = verdict {
+            availableRelease = latest
+            store.set(latest.tagName, forKey: Self.availableTagKey)
+        } else {
+            availableRelease = nil
+            store.removeObject(forKey: Self.availableTagKey)
+        }
         return verdict
     }
 
@@ -137,7 +151,7 @@ import os
     }
 
     private func presentFailure(_ error: any Error) {
-        Self.log.error("update check failed: \(error.localizedDescription, privacy: .public)")
+        Self.log.error("update check failed: code=\((error as NSError).code, privacy: .public)")
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = String(localized: "Couldn’t Check for Updates")

@@ -70,9 +70,22 @@ import Observation
         toggle.isEnabled = state.canUseEffect || state.demoRunning
         add(String(localized: "Customize Effect…"), action: #selector(customizeEffect), to: menu)
         add(String(localized: "General Settings…"), action: #selector(generalSettings), to: menu)
+        if !state.savedLooks.isEmpty {
+            let item = menu.addItem(withTitle: String(localized: "My Styles"), action: nil, keyEquivalent: "")
+            let styles = NSMenu()
+            styles.autoenablesItems = false
+            for look in state.savedLooks {
+                let entry = add(look.name, action: #selector(chooseStyle(_:)), to: styles)
+                entry.representedObject = look.id
+                entry.isEnabled = state.settingsProblem == nil && !state.captureLaunchPending
+                if look.applied(to: state.settings) == state.settings { entry.state = .on }
+            }
+            item.submenu = styles
+        }
         if !state.demoRunning {
             let demo = add(String(localized: "Show Demo"), action: #selector(showDemo), to: menu)
-            demo.isEnabled = state.screenAccess && state.canUseEffect && !state.suspended
+            demo.isEnabled = state.hasRequiredAccess && state.canUseEffect && !state.suspended
+                && !(state.needsImage && state.capturePausedByUser)
         }
         menu.addItem(.separator())
         let updates = add(String(localized: "Check for Updates…"), action: #selector(checkUpdates), to: menu)
@@ -86,6 +99,12 @@ import Observation
         let entry = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
         entry.target = self
         return entry
+    }
+
+    @objc private func chooseStyle(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String,
+              let style = controller.state.savedLooks.first(where: { $0.id == id }) else { return }
+        controller.state.applyLook(style)
     }
 
     @objc private func toggleEffect() { controller.toggle() }

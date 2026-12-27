@@ -11,6 +11,7 @@ import QuartzCore
     private let metalLayer = CAMetalLayer()
     private var link: CAMetalDisplayLink?
     private var occlusionObserver: (any NSObjectProtocol)?
+    private var screenObservers: [any NSObjectProtocol] = []
 
     init(device: any MTLDevice, preferredFramesPerSecond: Int) {
         self.preferredFramesPerSecond = preferredFramesPerSecond
@@ -28,6 +29,7 @@ import QuartzCore
 
     isolated deinit {
         link?.invalidate()
+        screenObservers.forEach { NotificationCenter.default.removeObserver($0) }
         if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
     }
 
@@ -59,6 +61,8 @@ import QuartzCore
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         link?.invalidate()
+        screenObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        screenObservers.removeAll()
         link = nil
         if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
         occlusionObserver = nil
@@ -72,6 +76,12 @@ import QuartzCore
         link.add(to: .main, forMode: .common)
         self.link = link
         applyFrameRate()
+        for name in [NSWindow.didChangeScreenNotification, NSApplication.didChangeScreenParametersNotification] {
+            let observer = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.applyFrameRate() }
+            }
+            screenObservers.append(observer)
+        }
         occlusionObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
         ) { [weak self] _ in
@@ -90,7 +100,7 @@ import QuartzCore
 
     private func applyFrameRate() {
         let screenLimit = window?.screen?.maximumFramesPerSecond ?? preferredFramesPerSecond
-        let rate = Float(min(preferredFramesPerSecond, screenLimit))
+        let rate = Float(max(1, min(120, screenLimit)))
         link?.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
     }
 

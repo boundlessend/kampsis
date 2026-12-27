@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import Kampsis
 
@@ -33,7 +34,7 @@ struct ReleaseTests {
         #expect(try parse("v0.10.0") > parse("0.9.9"))
         #expect(try parse("1.0") == parse("1.0.0"))
         #expect(try parse("v2.1.3").description == "2.1.3")
-        for broken in ["", "v", "1..2", "1.2.x", "-1.0", "1.2.3-beta", "1.2.3.4.5"] {
+        for broken in ["", "v", "1..2", "1.2.x", "-1.0", "-0", "v+1.02.-0", "v1.02.0", "v1.+2.0", "1.2.3-beta", "1.2.3.4.5"] {
             #expect(SemanticVersion(broken) == nil, "«\(broken)»")
         }
     }
@@ -78,6 +79,55 @@ struct ReleaseTests {
         let task = Task { try await releases.latest() }
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
+    }
+
+    @Test func delayHonorsServerAndRejectsLongWaits() {
+        #expect(releaseRetryDelay("6", attempt: 1) == 6)
+        #expect(releaseRetryDelay("Thu, 01 Jan 1970 00:00:07 GMT", attempt: 1, now: Date(timeIntervalSince1970: 0)) == 7)
+        #expect(releaseRetryDelay("120", attempt: 1) == nil)
+        #expect(releaseRetryDelay("bad", attempt: 1) == nil)
+    }
+
+    private final class Stub: URLProtocol, @unchecked Sendable {
+        static let count = Mutex(0)
+        override static func canInit(with request: URLRequest) -> Bool { true }
+        override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func stopLoading() {}
+        override func startLoading() {
+            Self.count.withLock { $0 += 1 }
+            let url = request.url!
+            let status = url.path.contains("/later/") ? 503 : 200
+            let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Retry-After": "120"])!
+            let page = url.path.contains("/good/") ? "https://github.com/owner/good/releases/tag/v2.0" : "file:///synthetic"
+            let data = Data(#"{"tag_name":"v2.0","html_url":"\#(page)"}"#.utf8)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    @Test @MainActor func validatesReleaseBeforeSavingAndRestoresUntilInstalled() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Stub.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let suite = "KampsisTests.\(UUID().uuidString)"
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let before = Stub.count.withLock { $0 }
+        let later = try GitHubReleases(repository: "owner/later", session: session)
+        await #expect(throws: GitHubReleasesFailure.self) { try await later.latest() }
+        #expect(Stub.count.withLock { $0 } == before + 1)
+        let bad = try GitHubReleases(repository: "owner/bad", session: session)
+        await #expect(throws: GitHubReleasesFailure.self) { try await bad.latest() }
+        let good = try GitHubReleases(repository: "owner/good", session: session)
+        func checker(_ version: String) -> UpdateChecker {
+            UpdateChecker(releases: .success(good), installedVersion: version, store: prefs)
+        }
+        _ = try await checker("1.0").fetchVerdict()
+        #expect(checker("1.0").availableRelease?.pageURL.absoluteString == "https://github.com/owner/good/releases/tag/v2.0")
+        #expect(checker("2.0").availableRelease == nil)
+        #expect(checker("1.0").availableRelease == nil)
     }
 
     @Test func repositoryMustLookLikeOwnerAndName() {

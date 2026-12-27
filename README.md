@@ -19,7 +19,7 @@ Requires macOS 26 or later and a MacBook with Apple silicon and a lid angle sens
 1. Download **Kampsis-v0.4.5-macos-arm64.dmg** from [Releases](https://github.com/boundlessend/kampsis/releases/latest).
 2. Open the image and drag **Kampsis** into **Applications**.
 3. Launch Kampsis. If macOS blocks it, go to **System Settings → Privacy & Security → Open Anyway**. The app uses the project's own signing certificate and is not notarized by Apple.
-4. Click **Allow Screen Access…** and enable Kampsis in **Screen Recording**. Restart the app if macOS asks.
+4. For dimming without recording the screen, choose **General Settings → Desktop Image → Dim Only**. For the other modes click **Allow Screen Access…** and enable Kampsis in **Screen Recording**. Restart the app if macOS asks.
 
 To install the published version with Homebrew:
 
@@ -35,6 +35,7 @@ To update it later, quit Kampsis, then run `brew update` and `brew upgrade --cas
 - **Left-click the menu bar icon** to turn the effect on or off. **Right-click** to open the menu. The icon dims when the effect is off.
 - Press **⌘⌥B** to toggle the effect. Change the shortcut in **General Settings**.
 - Open **Customize Effect…** to choose **Soft**, **Deep** or **Matte**, adjust the bend, blur and dimming, and try the preview.
+- Use **Save Style…** to name your bend, blur, dimming and timing settings. Choose **My Styles** in the effect window or the menu bar to apply them. The angle, anticipation, shortcut and capture mode stay unchanged. To remove a style, choose **My Styles → Delete Style** in the effect window and confirm.
 - **Effect timing** controls how early the effect develops as the lid closes. **Lid anticipation** responds ahead of the measured angle during movement; select **Lid** in the preview or click **Try with Lid** to test it. Anticipation does not affect the slider preview or demo.
 - Choose **Show on Screen** to see a five-second demonstration on your desktop.
 - In **General Settings**, choose launch at login, an opening sound, and whether to show the Dock and menu bar icons. Launch at login runs in the background without opening a window. **Customize Effect…** returns to the effect window.
@@ -48,9 +49,12 @@ Choose a mode in **General Settings → Screen Access → Desktop Image**. New s
 
 | Mode | What you see during the fold | Pointer | Choose it when |
 |---|---|---|---|
+| **Dim Only** | A black tint follows the lid angle without reading the screen | Visible | No screen recording permission, including for the demo |
 | **Single Snapshot** | One picture from the start of each fold; no continuous stream | Hidden until the effect ends | You want a still-image effect with the normal app launch |
 | **Live Desktop** | The desktop keeps updating | Visible | You want to see video, window movement or other changes during the effect |
 | **Freeze at Fold Start** | A prepared frame is held; its stream stops | Hidden until the effect ends | You prefer a prepared image that stays still during the fold |
+
+If you stop recording from the macOS menu bar, capture stays paused after sleep or a display change. Use **Check Again** in General Settings to resume. Dim Only still works.
 
 In Frozen and Snapshot, apps still receive input, but changes underneath become visible only after the effect ends. Let the image return before precise clicking. Live keeps updating, but click targets remain in their original positions while the image bends.
 

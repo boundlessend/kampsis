@@ -12,7 +12,15 @@ enum EffectSleepEvent {
 
 /// связывает датчик, захват, оверлей и настройки; решения о захвате принимает `planEffect`
 @MainActor final class EffectController {
-    static let shared = EffectController(store: .standard, stream: ScreenStream())
+    static let shared: EffectController = {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            guard let store = UserDefaults(suiteName: "KampsisTestHost.\(UUID().uuidString)") else {
+                preconditionFailure("нет изолированного хранилища тестов")
+            }
+            return EffectController(store: store, stream: ScreenStream())
+        }
+        return EffectController(store: .standard, stream: ScreenStream())
+    }()
 
     private static let log = Logger(subsystem: "io.github.boundlessend.kampsis", category: "effect")
     /// сколько после последнего движения крышки захват ещё держится наготове
@@ -30,6 +38,7 @@ enum EffectSleepEvent {
     let sensor = LidReader()
     let updates: UpdateChecker
     private let stream: any ScreenCapturing
+    private let hasBuiltInDisplay: @MainActor () -> Bool
     private let pointer = PointerHider()
     private let chime = ChimePlayer()
     private var shortcut: GlobalShortcut?
@@ -43,9 +52,8 @@ enum EffectSleepEvent {
     private var quietRecheck: Task<Void, Never>?
     private var demoJob: Task<Void, Never>?
     private var demoValue = 0.0
-    private var isOnBeforeDemo: Bool?
+    private var shade: NSPanel?
     private var captureFailed = false
-    private var captureStopProblem: (any Error)?
     private var restartsLeft = EffectController.restartLimit
     private var captureRunningSince = Double.infinity
     private var firstFrameMilliseconds: Double?
@@ -60,7 +68,9 @@ enum EffectSleepEvent {
     private var timers: [Timer] = []
     private var observers: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
 
-    init(store: UserDefaults, stream: any ScreenCapturing) {
+    init(store: UserDefaults, stream: any ScreenCapturing,
+         hasBuiltInDisplay: @escaping @MainActor () -> Bool = { ScreenStream.builtInDisplay() != nil }) {
+        self.hasBuiltInDisplay = hasBuiltInDisplay
         state = AppState(store: store)
         self.stream = stream
         let releases = Result { () throws(GitHubReleasesFailure) in
@@ -74,22 +84,26 @@ enum EffectSleepEvent {
     func start(background: Bool = false) {
         guard !launched else { return }
         launched = true
-        state.screenAccess = stream.hasScreenAccess
+        state.screenAccess = state.needsImage && !state.capturePausedByUser && stream.hasScreenAccess
         refreshLoginStatus()
         state.problem = metalProblem
         sensor.onReading = { [weak self] reading in self?.receive(reading) }
         sensor.onStatus = { [weak self] status in self?.sensorChanged(status) }
         state.onSettingsChange = { [weak self] old, new in self?.settingsChanged(from: old, to: new) }
-        state.onCaptureModeChange = { [weak self] in
+        state.onCaptureModeChange = { [weak self] previousMode in
             guard let self else { return }
+            self.endCapture()
+            self.state.onCaptureRouteChange?(previousMode)
             self.state.problem = self.metalProblem
             self.allowCaptureAgain()
+            self.state.screenAccess = self.state.needsImage && !self.state.capturePausedByUser
+                && !self.state.captureLaunchPending && self.stream.hasScreenAccess
+            self.state.pointerProblem = self.state.needsImage && self.state.captureMode != .live ? self.pointer.backgroundProblem : nil
             self.endDemo()
-            self.endCapture()
-            self.state.onCaptureRouteChange?()
+            self.reevaluate()
         }
         pointer.onProblem = { [weak self] problem in self?.state.pointerProblem = problem }
-        state.pointerProblem = state.captureMode == .live ? nil : pointer.backgroundProblem
+        state.pointerProblem = state.needsImage && state.captureMode != .live ? pointer.backgroundProblem : nil
         if state.settings.isOn { sensor.start() }
         registerShortcut()
         observeSystem()
@@ -111,6 +125,12 @@ enum EffectSleepEvent {
     }
 
     func retry() {
+        if state.captureStopProblem != nil {
+            endCapture(recheckStop: true)
+            return
+        }
+        if state.needsImage { state.capturePausedByUser = false }
+        state.previewProblem = nil
         state.problem = metalProblem
         allowCaptureAgain()
         sensor.stop()
@@ -122,16 +142,19 @@ enum EffectSleepEvent {
     }
 
     func requestScreenAccess() {
+        guard state.needsImage else { return }
         if !CGRequestScreenCaptureAccess() { openScreenCaptureSettings() }
         refreshScreenAccess()
     }
 
     func openScreenCaptureSettings() {
+        guard state.needsImage else { return }
         guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") else { return }
         NSWorkspace.shared.open(url)
     }
 
     func explainAccessRecovery() {
+        guard state.needsImage else { return }
         let captureApp = state.usesTerminalCapture ? "Terminal" : AppIdentity.name
         let alert = NSAlert()
         alert.messageText = String(localized: "Access is on, but the effect can’t see it")
@@ -191,25 +214,37 @@ enum EffectSleepEvent {
         for (center, token) in observers { center.removeObserver(token) }
         observers.removeAll()
         shortcut = nil
-        endCapture()
+        endCapture(recheckStop: true)
         await captureJob?.value
         releaseOverlay()
         if let sensorStopProblem { throw sensorStopProblem }
-        if let captureStopProblem { throw captureStopProblem }
+        if let error = state.captureStopProblem { throw error }
     }
 
     func beginDemo() {
-        guard state.canUseEffect, state.screenAccess, !state.suspended, !state.demoRunning else { return }
+        guard state.canUseEffect, state.hasRequiredAccess, !state.suspended, !state.demoRunning,
+              state.wantsTerminalCapture == state.usesTerminalCapture,
+              state.needsImage || phase == .idle,
+              !state.needsImage || !state.capturePausedByUser else { return }
+        guard hasBuiltInDisplay() else {
+            state.problem = CaptureFailure.noBuiltInDisplay.localizedDescription
+            return
+        }
+        if let metalProblem {
+            state.problem = metalProblem
+            return
+        }
         state.problem = nil
         allowCaptureAgain()
-        isOnBeforeDemo = state.settings.isOn
         demoValue = 0
         state.demoRunning = true
-        state.settings.isOn = true
         reevaluate()
         demoJob = Task { [weak self] in
             guard let self else { return }
-            do { try await self.waitForCapture() }
+            do {
+                try Task.checkCancellation()
+                if self.state.needsImage { try await self.waitForCapture() }
+            }
             catch is CancellationError { return }
             catch {
                 self.failCapture(CaptureTrouble(message: error.localizedDescription, recovery: .blocked))
@@ -225,10 +260,11 @@ enum EffectSleepEvent {
         }
     }
 
-    /// завершает демонстрацию и возвращает включённость эффекта, какой она была до неё
+    /// демонстрация не меняет сохранённый переключатель эффекта
     func endDemo() {
-        guard let wasOn = finishDemo() else { return }
-        if wasOn != state.settings.isOn { state.settings.isOn = wasOn }
+        guard state.demoRunning else { return }
+        finishDemo()
+        if !state.settings.isOn { endCapture() }
         reevaluate()
     }
 
@@ -270,7 +306,7 @@ enum EffectSleepEvent {
             if new.isOn {
                 if !state.suspended { sensor.start() }
             } else {
-                _ = finishDemo()
+                finishDemo()
                 sensor.stop()
                 state.clearSensorReading()
                 chimeLatch = .disarmed
@@ -294,6 +330,7 @@ enum EffectSleepEvent {
     }
 
     private func refreshScreenAccess() {
+        guard state.needsImage, !state.capturePausedByUser, !state.captureLaunchPending else { return }
         let granted = stream.hasScreenAccess
         guard granted != state.screenAccess else { return }
         state.screenAccess = granted
@@ -317,7 +354,7 @@ enum EffectSleepEvent {
             chimeLatch = .disarmed
             state.lidEstimate = .unknown
         } else {
-            state.problem = metalProblem
+            if !state.capturePausedByUser { state.problem = metalProblem }
             allowCaptureAgain()
             if state.settings.isOn { sensor.start() }
             refreshScreenAccess()
@@ -367,6 +404,7 @@ enum EffectSleepEvent {
     // MARK: захват и оверлей
 
     private var metalProblem: String? {
+        guard state.needsImage else { return nil }
         if case let .failure(error) = MetalStack.shared { return error.localizedDescription }
         return nil
     }
@@ -387,6 +425,12 @@ enum EffectSleepEvent {
 
     private func reevaluate() {
         guard launched else { return }
+        guard state.captureStopProblem == nil, !state.captureLaunchPending, state.wantsTerminalCapture == state.usesTerminalCapture else { return }
+        if state.captureMode == .dimOnly {
+            if phase == .idle { updateShade() }
+            return
+        }
+        guard !state.capturePausedByUser else { return }
         if state.captureMode == .frozen, phase == .running, !stream.isStreaming,
            !state.demoRunning, readingProgress == 0 {
             // новый сгиб должен получить новый кадр, даже если крышка быстро вернулась к порогу
@@ -395,10 +439,10 @@ enum EffectSleepEvent {
         }
         let now = CACurrentMediaTime()
         let snapshot = EffectSnapshot(
-            isOn: state.settings.isOn && state.settingsProblem == nil,
+            isOn: (state.settings.isOn || state.demoRunning) && state.settingsProblem == nil,
             screenAccess: state.screenAccess,
             suspended: state.suspended,
-            builtInDisplay: ScreenStream.builtInDisplay() != nil,
+            builtInDisplay: hasBuiltInDisplay(),
             demo: state.demoRunning,
             measuredAngle: state.measuredAngle,
             fadeOutAngle: state.settings.fadeOutAngle,
@@ -413,6 +457,36 @@ enum EffectSleepEvent {
             captureMode: state.captureMode
         )
         planEffect(snapshot).forEach(perform)
+    }
+
+    /// отдельное полупрозрачное окно не запрашивает кадры и не прячет указатель
+    private func updateShade() {
+        let opacity = shadeOpacity(progress: readingProgress, settings: state.settings)
+        guard state.canUseEffect, !state.suspended, opacity > 0,
+              let screen = ScreenStream.builtInDisplay() else {
+            shade?.orderOut(nil)
+            state.overlayShown = false
+            return
+        }
+        if state.problem == CaptureFailure.noBuiltInDisplay.localizedDescription { state.problem = nil }
+        if shade == nil {
+            let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
+                                backing: .buffered, defer: false)
+            panel.backgroundColor = .black
+            panel.isOpaque = false
+            panel.hasShadow = false
+            panel.ignoresMouseEvents = true
+            panel.hidesOnDeactivate = false
+            panel.isReleasedWhenClosed = false
+            panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            shade = panel
+        }
+        guard let shade else { return }
+        if shade.frame != screen.frame { shade.setFrame(screen.frame, display: true) }
+        shade.alphaValue = opacity
+        if !shade.isVisible { shade.orderFrontRegardless() }
+        state.overlayShown = true
     }
 
     private func perform(_ command: EffectCommand) {
@@ -437,7 +511,7 @@ enum EffectSleepEvent {
     }
 
     private func beginCapture() {
-        guard let mode = state.captureMode else { return }
+        guard let mode = state.captureMode, mode.usesImage, !state.capturePausedByUser else { return }
         let requestedAt = CACurrentMediaTime()
         presentationLog = PresentationLog(requestedAt: requestedAt)
         // прозрачное окно заранее регистрирует приложение для фильтра ScreenCaptureKit при фоновом запуске
@@ -449,6 +523,8 @@ enum EffectSleepEvent {
         captureJob = Task { [weak self] in
             guard let self else { return }
             do {
+                guard self.captureSession == session, self.state.captureMode == mode else { return }
+                try Task.checkCancellation()
                 let visibleWindows = NSApp.windows.filter { $0.isVisible && $0 !== self.overlay?.panel }
                 try await self.stream.start(mode: mode, showing: visibleWindows) { [weak self] trouble in
                     guard let self, self.captureSession == session else { return }
@@ -460,6 +536,7 @@ enum EffectSleepEvent {
                 self.phase = .running
                 self.captureRunningSince = CACurrentMediaTime()
                 self.state.capturing = true
+                self.state.problem = nil
                 self.captureJob = nil
                 self.reevaluate()
                 self.freezeCaptureIfNeeded()
@@ -473,9 +550,15 @@ enum EffectSleepEvent {
         }
     }
 
-    private func endCapture() {
-        guard phase != .stopping else { return }
-        captureStopProblem = nil
+    private func endCapture(recheckStop: Bool = false) {
+        if phase == .stopping {
+            guard recheckStop, state.captureStopProblem != nil, captureJob == nil else { return }
+        }
+        if phase == .idle {
+            dismissOverlay()
+            releaseOverlay()
+            return
+        }
         captureSession += 1
         scheduledStop?.cancel()
         scheduledStop = nil
@@ -488,20 +571,29 @@ enum EffectSleepEvent {
         state.capturing = false
         captureJob = Task { [weak self] in
             await pending?.value
-            guard let self else { return }
-            do { try await self.stream.stop() }
-            catch {
-                self.captureStopProblem = error
-                self.captureFailed = true
-                self.state.problem = error.localizedDescription
-                Self.log.error("capture stop failed: recovery=blocked message=\(error.localizedDescription, privacy: .public)")
-            }
-            self.releaseOverlay()
-            self.captureJob = nil
-            self.phase = .idle
-            self.captureRunningSince = .infinity
-            self.reevaluate()
+            await self?.stopPreviousStream()
         }
+    }
+
+    /// пока остановка не подтверждена, нельзя считать переключение на режим без захвата завершённым
+    func stopPreviousStream() async {
+        phase = .stopping
+        defer {
+            releaseOverlay()
+            captureJob = nil
+            captureRunningSince = .infinity
+            reevaluate()
+        }
+        do {
+            try await stream.stop()
+        } catch {
+            state.captureStopProblem = error
+            finishDemo()
+            Self.log.error("capture stop failed: recovery=blocked code=\((error as NSError).code, privacy: .public)")
+            return
+        }
+        state.captureStopProblem = nil
+        phase = .idle
     }
 
     /// рендер удерживает видимый кадр; дальнейшие кадры потока этому сгибу не нужны
@@ -525,17 +617,12 @@ enum EffectSleepEvent {
         if CACurrentMediaTime() - captureRunningSince > Self.healthyCapture { restartsLeft = Self.restartLimit }
         if trouble.recovery == .restart, restartsLeft > 0 {
             restartsLeft -= 1
-            Self.log.error("""
-            capture restarting: message=\(trouble.message, privacy: .public) \
-            attemptsLeft=\(self.restartsLeft, privacy: .public)
-            """)
+            Self.log.error("capture restarting: attemptsLeft=\(self.restartsLeft, privacy: .public)")
             endCapture()
             return
         }
-        Self.log.error("""
-        capture failed: message=\(trouble.message, privacy: .public) \
-        recovery=\(String(describing: trouble.recovery), privacy: .public)
-        """)
+        Self.log.error("capture failed: recovery=\(String(describing: trouble.recovery), privacy: .public)")
+        if trouble.stoppedByUser { state.capturePausedByUser = true }
         captureFailed = true
         state.problem = String(localized: "Couldn’t show the desktop: \(trouble.message)")
         endDemo()
@@ -568,17 +655,15 @@ enum EffectSleepEvent {
         try Task.checkCancellation()
     }
 
-    /// снимает демонстрацию без восстановления включённости; возвращает включённость до неё
-    private func finishDemo() -> Bool? {
+    /// завершает временное отображение независимо от сохранённой настройки
+    private func finishDemo() {
         demoJob?.cancel()
         demoJob = nil
-        guard state.demoRunning, let wasOn = isOnBeforeDemo else { return nil }
-        isOnBeforeDemo = nil
+        guard state.demoRunning else { return }
         state.demoRunning = false
         demoValue = 0
         chimeLatch = .disarmed
         dismissOverlay()
-        return wasOn
     }
 
     /// прозрачное окно эффекта остаётся готовым к показу
@@ -644,6 +729,7 @@ enum EffectSleepEvent {
     }
 
     private func dismissOverlay() {
+        shade?.orderOut(nil)
         overlay?.panel.orderOut(nil)
         overlay?.renderer.surface.paused = true
         state.overlayShown = false
@@ -652,6 +738,8 @@ enum EffectSleepEvent {
 
     /// скрытое окно тоже удерживает GPU-буферы; освобождаем его после остановки захвата
     private func releaseOverlay() {
+        shade?.close()
+        shade = nil
         overlay?.renderer.reset()
         overlay?.panel.contentView = nil
         overlay?.panel.close()
@@ -697,13 +785,13 @@ enum EffectSleepEvent {
             demo: state.demoRunning,
             metalReady: metalProblem == nil,
             drawnFrames: overlay?.renderer.drawnFrames ?? 0,
-            captureFrame: stream.frames.latest?.number ?? 0,
+            captureFrame: state.needsImage ? (stream.frames.latest?.number ?? 0) : 0,
             captureMode: state.captureMode?.rawValue,
             launchRoute: state.usesTerminalCapture ? "terminal" : "application",
             terminalLaunchPreferred: !state.showsCaptureIndicator,
             capturePhase: String(describing: phase),
             settingsProblem: state.settingsProblem,
-            streaming: stream.isStreaming,
+            streaming: state.needsImage && stream.isStreaming,
             displayedFrame: overlay?.renderer.displayedFrameNumber,
             firstFrameMilliseconds: firstFrameMilliseconds,
             status: state.statusLine,
@@ -724,7 +812,7 @@ enum EffectSleepEvent {
         do {
             try writeDiagnostics(diagnosticsReport(), to: diagnosticsTarget)
         } catch {
-            Self.log.error("diagnostics not written: path=\(diagnosticsTarget.path, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+            Self.log.error("diagnostics not written: code=\((error as NSError).code, privacy: .public)")
         }
     }
 }

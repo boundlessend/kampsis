@@ -33,22 +33,22 @@ struct PreviewPane: NSViewRepresentable {
     /// чтение свойств состояния здесь подписывает превью на их изменения
     func updateNSView(_ view: NSView, context: Context) {
         guard case let .success(renderer) = context.coordinator else { return }
-        let problem = state.problem
+        let problem = state.previewProblem
         if renderer.failed, problem == nil { renderer.reset() }
-        renderer.onFailure = { failure in state.problem = failure.localizedDescription }
+        renderer.onFailure = { failure in state.previewProblem = failure.localizedDescription }
         let settings = state.settings
         let usesLid = state.previewUsesLid
         let manualAngle = state.previewAngle
-        let measuredAngle = state.measuredAngle
+        let measuredAngle = usesLid ? state.measuredAngle : nil
+        let dimOnly = state.captureMode == .dimOnly
         let reduceMotion = reduceMotion
         renderer.inputs = { [state] in
             let lead = predictionLead(settings.prediction)
             let liveAngle = usesLid ? (state.lidEstimate.degrees(at: CACurrentMediaTime(), leadLimit: lead) ?? measuredAngle) : nil
-            return FoldInputs(
-                progress: previewProgress(usesLid: usesLid, manualAngle: manualAngle,
-                                          liveAngle: liveAngle, fadeOutAngle: settings.fadeOutAngle),
-                settings: settings, isOverlay: false, reduceMotion: reduceMotion
-            )
+            let progress = previewProgress(usesLid: usesLid, manualAngle: manualAngle,
+                                           liveAngle: liveAngle, fadeOutAngle: settings.fadeOutAngle)
+            return FoldInputs(progress: progress, settings: settings, isOverlay: false,
+                              reduceMotion: reduceMotion, captureMode: dimOnly ? .dimOnly : .live)
         }
         renderer.wake()
     }
@@ -86,7 +86,7 @@ enum ThumbnailFailure: LocalizedError {
         do {
             return try image(for: look)
         } catch {
-            log.error("thumbnail failed: look=\(look.rawValue, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+            log.error("thumbnail failed: look=\(look.rawValue, privacy: .public) code=\((error as NSError).code, privacy: .public)")
             return nil
         }
     }

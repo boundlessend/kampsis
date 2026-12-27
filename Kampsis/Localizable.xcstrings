@@ -1,6 +1,166 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Paused" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Приостановлено"
+          }
+        }
+      }
+    },
+    "Dim Only" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Только затемнение"
+          }
+        }
+      }
+    },
+    "Dims the built-in display as the lid closes. No screen recording or permission needed." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Затемняет встроенный экран при закрытии крышки. Запись экрана и разрешение на неё не нужны."
+          }
+        }
+      }
+    },
+    "Enter a name of 1 to 60 characters on one line." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Введите название в одну строку, от 1 до 60 символов."
+          }
+        }
+      }
+    },
+    "A style with this name already exists." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Стиль с таким названием уже есть."
+          }
+        }
+      }
+    },
+    "Saved styles are unavailable. Existing data was preserved." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранённые стили недоступны. Прежние данные сохранены."
+          }
+        }
+      }
+    },
+    "Capture paused. Click Check Again to resume." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Захват приостановлен. Для возобновления нажмите «Проверить ещё раз»."
+          }
+        }
+      }
+    },
+    "My Styles" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Мои стили"
+          }
+        }
+      }
+    },
+    "Delete Style" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Удалить стиль"
+          }
+        }
+      }
+    },
+    "Save Style…" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранить стиль…"
+          }
+        }
+      }
+    },
+    "Save Style" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранить стиль"
+          }
+        }
+      }
+    },
+    "Style name" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Название стиля"
+          }
+        }
+      }
+    },
+    "Save" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранить"
+          }
+        }
+      }
+    },
+    "Saves bend, blur, dimming and timing. Other settings stay unchanged." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохраняются изгиб, размытие, затемнение и темп. Остальные настройки останутся прежними."
+          }
+        }
+      }
+    },
+    "Delete Style?" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Удалить стиль?"
+          }
+        }
+      }
+    },
+    "Delete" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Удалить"
+          }
+        }
+      }
+    },
     "Left-click to toggle the effect. Right-click for the menu." : {
       "extractionState" : "manual",
       "localizations" : {

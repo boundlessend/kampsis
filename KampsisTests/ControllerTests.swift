@@ -60,6 +60,20 @@ import Testing
         try #require(condition(), "контроллер не достиг ожидаемого состояния")
     }
 
+    @Test func dimOnlySwitchesAndStopsWithoutCapturing() async throws {
+        let capture = CaptureProbe { _ in Issue.record("захват в режиме затемнения") }
+        try await withController(capture: capture) { controller, store in
+            controller.state.captureMode = .dimOnly
+            controller.beginDemo()
+            try await wait(upTo: 2) { controller.state.overlayShown }
+            #expect(!controller.state.capturing && !controller.state.screenAccess)
+            #expect(try !loadSettings(from: store).isOn)
+            controller.endDemo()
+            #expect(!controller.state.overlayShown)
+            #expect(capture.starts == 0 && capture.stops == 0)
+        }
+    }
+
     @Test func stoppingDemoCancelsCaptureBeforeItStarts() async throws {
         let capture = CaptureProbe { _ in try await Task.sleep(for: .seconds(30)) }
         try await withController(capture: capture) { controller, _ in
@@ -96,7 +110,7 @@ import Testing
     }
 
     /// callback живёт независимо от отменённого Task; старый ответ не должен попасть в следующий сеанс
-    @Test(arguments: CaptureMode.allCases)
+    @Test(arguments: CaptureMode.allCases.filter(\.usesImage))
     func cancelledCaptureRejectsLateReplyAndAllowsAnotherDemo(mode: CaptureMode) async throws {
         var created: CVPixelBuffer?
         #expect(CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, kCVPixelFormatType_32BGRA,
@@ -243,7 +257,7 @@ import Testing
         }
     }
 
-    @Test(arguments: CaptureMode.allCases)
+    @Test(arguments: CaptureMode.allCases.filter(\.usesImage))
     func completedCaptureReleasesOverlayAndNextDemoRenders(mode: CaptureMode) async throws {
         var created: CVPixelBuffer?
         #expect(CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, kCVPixelFormatType_32BGRA,

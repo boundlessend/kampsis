@@ -25,6 +25,7 @@ private struct FoldUniforms {
     var opacity: Float
     var flatten: Float
     var aspect: Float
+    var shade: Float
 }
 
 /// кодирует кадр эффекта в буфер команд: фон, два размытия и сетку экрана
@@ -49,6 +50,8 @@ private struct FoldUniforms {
             let alignment = ((inputs.progress - invisibleProgress) / (0.015 - invisibleProgress)).clamped(to: 0...1)
             progress *= Float(alignment * alignment * (3 - 2 * alignment))
         }
+        let shade = inputs.captureMode == .dimOnly ? progress * Float(inputs.settings.dimming) : 0
+        if inputs.captureMode == .dimOnly { progress = 0 }
         let spread = progress * Float(inputs.settings.blur) * Float(source.width) / 1600
         let glassSpread = spread * (inputs.settings.look == .matte ? 72 : 54)
         guard let softened = soft.blurred(source, sigma: spread * 8, sourceNumber: sourceNumber, into: command),
@@ -65,7 +68,7 @@ private struct FoldUniforms {
             dimming: Float(inputs.settings.dimming),
             opacity: inputs.isOverlay && Float(inputs.progress) <= Float(invisibleProgress) ? 0 : 1,
             flatten: inputs.reduceMotion ? 1 : 0,
-            aspect: Float(size.width / max(1, size.height))
+            aspect: Float(size.width / max(1, size.height)), shade: shade
         )
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<FoldUniforms>.stride, index: 0)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FoldUniforms>.stride, index: 0)
@@ -291,7 +294,7 @@ enum SheetRendererFailure: LocalizedError {
         guard !failed else { return }
         failed = true
         surface.paused = true
-        renderLog.error("render failed: message=\(failure.localizedDescription, privacy: .public)")
+        renderLog.error("render failed: code=\((failure as NSError).code, privacy: .public)")
         onFailure?(failure)
     }
 

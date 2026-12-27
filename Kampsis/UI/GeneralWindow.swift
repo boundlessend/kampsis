@@ -10,6 +10,7 @@ struct GeneralWindow: View {
     @State private var privacyShown = false
     @State private var language: AppLanguage = Bundle.main.preferredLocalizations.first == "ru" ? .russian : .english
     @State private var diagnosticsCopied = false
+    @State private var copyFeedback: Task<Void, Never>?
     @State private var diagnosticsProblem: String?
     @State private var indicatorShown = true
     @State private var requestedIndicator: Bool?
@@ -87,21 +88,23 @@ struct GeneralWindow: View {
                 if let problem = state.captureModeProblem {
                     Text(problem).foregroundStyle(.orange)
                 }
-                Toggle("Use experimental Terminal launch", isOn: Binding(
-                    get: { state.captureMode == .snapshot ? false : !indicatorShown },
-                    set: {
-                        indicatorShown = !$0
-                        requestedIndicator = !$0
-                        confirmsIndicatorChange = true
+                if state.needsImage {
+                    Toggle("Use experimental Terminal launch", isOn: Binding(
+                        get: { state.captureMode?.supportsTerminal == true && !indicatorShown },
+                        set: {
+                            indicatorShown = !$0
+                            requestedIndicator = !$0
+                            confirmsIndicatorChange = true
+                        }
+                    ))
+                    .disabled(state.captureLaunchPending || state.captureMode == .snapshot || state.captureMode == nil)
+                    if state.captureMode == .snapshot {
+                        Text("Single Snapshot uses the normal app launch and doesn’t need Terminal permissions. macOS controls its own capture indicator.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("May hide the macOS capture indicator for streams. Requires additional permissions and may leave Terminal in the Dock. Changing this option restarts Kampsis.")
+                            .foregroundStyle(.secondary)
                     }
-                ))
-                .disabled(state.captureLaunchPending || state.captureMode == .snapshot || state.captureMode == nil)
-                if state.captureMode == .snapshot {
-                    Text("Single Snapshot uses the normal app launch and doesn’t need Terminal permissions. macOS controls its own capture indicator.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("May hide the macOS capture indicator for streams. Requires additional permissions and may leave Terminal in the Dock. Changing this option restarts Kampsis.")
-                        .foregroundStyle(.secondary)
                 }
                 if state.captureLaunchPending {
                     HStack {
@@ -112,36 +115,42 @@ struct GeneralWindow: View {
                 if let problem = state.captureLaunchProblem {
                     Text(problem).foregroundStyle(.orange)
                 }
-                if state.usesTerminalCapture {
-                    Text("Screen recording access belongs to Terminal in this mode.")
-                        .foregroundStyle(.secondary)
-                }
-                LabeledContent("Screen Recording") {
-                    if state.screenAccess {
-                        Label("Allowed", systemImage: "checkmark.circle").foregroundStyle(.secondary)
-                    } else {
-                        Label("Not allowed", systemImage: "exclamationmark.circle").foregroundStyle(.orange)
-                    }
-                }
-                if !state.screenAccess {
-                    Text("Without access, the effect can’t see the desktop. The preview works either way.")
-                        .foregroundStyle(.secondary)
-                    HStack {
-                        Button("Allow Access…") { controller.requestScreenAccess() }
-                            .buttonStyle(.glassProminent)
-                    }
-                }
-                Button("Access is on but not working?") { controller.explainAccessRecovery() }
-                    .buttonStyle(.link)
-                DisclosureGroup("What happens to the image", isExpanded: $privacyShown) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Images stay in this Mac’s memory while the effect is in use. \(AppIdentity.name) doesn’t save screenshots, record audio, or send screen images over the network.")
+                if state.needsImage {
+                    if state.usesTerminalCapture {
+                        Text("Screen recording access belongs to Terminal in this mode.")
                             .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Button("Open macOS Settings") { controller.openScreenCaptureSettings() }
-                            .buttonStyle(.link)
                     }
-                    .padding(.top, 6)
+                    LabeledContent("Screen Recording") {
+                        if state.capturePausedByUser {
+                            Text("Paused").foregroundStyle(.secondary)
+                        } else if state.screenAccess {
+                            Label("Allowed", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                        } else {
+                            Label("Not allowed", systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+                        }
+                    }
+                    if state.capturePausedByUser {
+                        Text("Capture paused. Click Check Again to resume.").foregroundStyle(.orange)
+                    } else if !state.screenAccess {
+                        Text("Without access, the effect can’t see the desktop. The preview works either way.")
+                            .foregroundStyle(.secondary)
+                        HStack {
+                            Button("Allow Access…") { controller.requestScreenAccess() }
+                                .buttonStyle(.glassProminent)
+                        }
+                    }
+                    Button("Access is on but not working?") { controller.explainAccessRecovery() }
+                        .buttonStyle(.link)
+                    DisclosureGroup("What happens to the image", isExpanded: $privacyShown) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Images stay in this Mac’s memory while the effect is in use. \(AppIdentity.name) doesn’t save screenshots, record audio, or send screen images over the network.")
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button("Open macOS Settings") { controller.openScreenCaptureSettings() }
+                                .buttonStyle(.link)
+                        }
+                        .padding(.top, 6)
+                    }
                 }
             }
 
@@ -150,7 +159,7 @@ struct GeneralWindow: View {
                 LabeledContent("Lid Angle", value: state.measuredAngle.map { "\(Int($0))°" } ?? String(localized: "No data"))
                 LabeledContent("Sensor", value: sensorLine)
                 LabeledContent("Effect", value: state.statusLine)
-                if let problem = state.problem {
+                if let problem = state.problem ?? state.previewProblem {
                     Text(problem).foregroundStyle(.orange)
                 }
                 if let problem = state.settingsProblem {
@@ -168,10 +177,15 @@ struct GeneralWindow: View {
                     Button("Check Again") { controller.retry() }
                         .buttonStyle(.link)
                     Button(diagnosticsCopied ? "Diagnostics Copied" : "Copy Diagnostics") {
+                        copyFeedback?.cancel()
                         do {
                             try controller.copyDiagnostics()
                             diagnosticsCopied = true
                             diagnosticsProblem = nil
+                            copyFeedback = Task { @MainActor in
+                                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                                diagnosticsCopied = false
+                            }
                         } catch {
                             diagnosticsCopied = false
                             diagnosticsProblem = error.localizedDescription
@@ -217,6 +231,10 @@ struct GeneralWindow: View {
         .onAppear {
             controller.refreshLoginStatus()
             indicatorShown = state.showsCaptureIndicator
+        }
+        .onDisappear {
+            copyFeedback?.cancel()
+            diagnosticsCopied = false
         }
         .onChange(of: state.showsCaptureIndicator) { _, shown in indicatorShown = shown }
         .alert("Restart to change the launch method", isPresented: $confirmsIndicatorChange,

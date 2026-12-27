@@ -11,6 +11,7 @@ struct FoldUniforms {
     float opacity;
     float flatten;
     float aspect;
+    float shade;
 };
 
 struct Varyings {
@@ -103,6 +104,6 @@ fragment float4 sheetFragment(Varyings in [[stage_in]],
     color += 0.009 * t * band * float3(0.80, 0.89, 1.0);
 
     color *= lightThrough(p, u.dimming, height, in.uv.x) * inside.x * inside.y;
-    return float4(color * u.opacity, u.opacity);
+    return float4(color * u.opacity * (1.0 - u.shade), u.opacity);
 }
 """

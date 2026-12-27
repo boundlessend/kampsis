@@ -44,7 +44,9 @@ scripts/test.sh all
 
 ## Real capture
 
-Quit any running copy before a command-line check. For each mode:
+Dim Only uses a translucent window and never reads the display. Verify lid dimming and the demo with screen recording denied. Check that the pointer stays visible and that switching from a streaming mode stops the old capture. The capture diagnostic is unavailable in Dim Only.
+
+Quit any running copy before a command-line check. For each image mode:
 
 ```sh
 /Applications/Kampsis.app/Contents/MacOS/Kampsis --capture-check --capture-mode live
@@ -62,7 +64,7 @@ A diagnostic run uses `--diagnostics <local-json-path>`. It reports launch route
 
 Record the Mac model, macOS build, app version/build, mode, launch route, permissions, and exact result for every check. Use the local task's verification log for measured results rather than treating a planned check as passed.
 
-On each available machine, test all three modes with normal app launch: demo, cancellation during preparation, switching modes during the effect, effect off/on, full-screen synthetic content, sleep/wake, lock/unlock, and external display changes. Where hardware or system access is unavailable, record **not tested**. Controller event-injection tests exercise the same sleep handlers without posting fake system-wide lock notifications.
+On each available machine, test all three image modes with normal app launch: demo, cancellation during preparation, switching modes during the effect, effect off/on, full-screen synthetic content, sleep/wake, lock/unlock, and external display changes. Where hardware or system access is unavailable, record **not tested**. Controller event-injection tests exercise the same sleep handlers without posting fake system-wide lock notifications.
 
 Manual lid check: with the effect enabled, slowly cross the fade-out angle, pause below it, open fully, then close and reopen more quickly. Verify that each new Snapshot/Freeze fold obtains a fresh picture, the effect follows the lid, and the pointer stays visible in Live and returns after the effect in Freeze/Snapshot. Repeat with Reduce Motion enabled. The demo does not replace this mechanical check.
 

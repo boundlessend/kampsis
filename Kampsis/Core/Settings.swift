@@ -6,6 +6,10 @@ enum CaptureMode: String, CaseIterable, Identifiable, Sendable {
     case live
     case frozen
     case snapshot
+    case dimOnly
+
+    var usesImage: Bool { self != .dimOnly }
+    var supportsTerminal: Bool { self == .live || self == .frozen }
 
     var id: Self { self }
 
@@ -14,6 +18,7 @@ enum CaptureMode: String, CaseIterable, Identifiable, Sendable {
         case .live: String(localized: "Live Desktop")
         case .frozen: String(localized: "Freeze at Fold Start")
         case .snapshot: String(localized: "Single Snapshot")
+        case .dimOnly: String(localized: "Dim Only")
         }
     }
 
@@ -21,6 +26,7 @@ enum CaptureMode: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .live: String(localized: "Prepares capture as the lid moves and keeps the desktop updating during the fold.")
         case .frozen: String(localized: "Prepares capture as the lid moves, then holds the picture and stops the stream when the fold begins.")
+        case .dimOnly: String(localized: "Dims the built-in display as the lid closes. No screen recording or permission needed.")
         case .snapshot: String(localized: "Takes one picture when the fold begins. No continuous capture; the first picture may take longer.")
         }
     }
@@ -142,6 +148,48 @@ struct EffectSettings: Codable, Equatable, Sendable {
     }
 }
 
+/// сохраняются только параметры внешнего вида, без разрешений и поведения приложения
+struct SavedLook: Codable, Equatable, Identifiable {
+    let name: String
+    let bend: Double
+    let blur: Double
+    let dimming: Double
+    let pace: Double
+
+    var id: String { name.lowercased() }
+    var valid: Bool {
+        !name.isEmpty && name.count <= 60 && name == name.trimmingCharacters(in: .whitespacesAndNewlines)
+            && name.rangeOfCharacter(from: .controlCharacters) == nil
+            && [bend, blur, dimming].allSatisfy { (0...1).contains($0) } && EffectSettings.paceRange.contains(pace)
+    }
+
+    init(name: String, settings: EffectSettings) {
+        self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        bend = settings.bend
+        blur = settings.blur
+        dimming = settings.dimming
+        pace = settings.pace
+    }
+
+    func applied(to settings: EffectSettings) -> EffectSettings {
+        var result = settings
+        (result.bend, result.blur, result.dimming, result.pace) = (bend, blur, dimming, pace)
+        return result
+    }
+}
+
+enum SavedLookFailure: LocalizedError {
+    case name, duplicate, unavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .name: String(localized: "Enter a name of 1 to 60 characters on one line.")
+        case .duplicate: String(localized: "A style with this name already exists.")
+        case .unavailable: String(localized: "Saved styles are unavailable. Existing data was preserved.")
+        }
+    }
+}
+
 private let settingsKey = "effect-settings"
 private let settingsLog = Logger(subsystem: "io.github.boundlessend.kampsis", category: "settings")
 
@@ -173,7 +221,7 @@ func saveSettings(_ settings: EffectSettings, to defaults: UserDefaults) {
     do {
         defaults.set(try JSONEncoder().encode(settings), forKey: settingsKey)
     } catch {
-        settingsLog.error("settings not saved: \(error.localizedDescription, privacy: .public)")
+        settingsLog.error("settings not saved: code=\((error as NSError).code, privacy: .public)")
     }
 }
 

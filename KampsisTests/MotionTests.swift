@@ -277,6 +277,64 @@ struct MotionTests {
         #expect(relaunched.persistentDomain(forName: suite)?["AppleLanguages"] as? [String] == ["ru"])
     }
 
+    @Test @MainActor func namedLooksPreserveBehaviorAndSurviveRelaunch() throws {
+        let suite = "KampsisTests.\(UUID().uuidString)"
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let state = AppState(store: prefs)
+        state.settings = .standard
+        (state.settings.bend, state.settings.blur, state.settings.dimming, state.settings.pace) = (0.25, 0.6, 0.8, -0.5)
+        try state.saveLook(named: "  Вечер  ")
+        for name in [" ", "ВЕЧЕР", "два\nслова", String(repeating: "а", count: 61)] {
+            #expect(throws: SavedLookFailure.self) { try state.saveLook(named: name) }
+        }
+        let next = AppState(store: prefs)
+        let saved = try #require(next.savedLooks.first)
+        #expect(next.savedLooks.count == 1 && saved.name == "Вечер")
+        var other = EffectSettings.standard.applying(.matte)
+        other.isOn = false
+        other.prediction = 0.75
+        other.fadeOutAngle = 91
+        other.chimeOnOpen = true
+        next.settings = other
+        next.captureMode = .dimOnly
+        next.applyLook(saved)
+        (other.bend, other.blur, other.dimming, other.pace) = (0.25, 0.6, 0.8, -0.5)
+        #expect(next.settings == other)
+        #expect(try loadSettings(from: prefs) == other)
+        #expect(next.captureMode == .dimOnly)
+        try next.removeLook(saved)
+        #expect(AppState(store: prefs).savedLooks.isEmpty)
+        let malformed = Data("invalid".utf8)
+        prefs.set(malformed, forKey: "saved-looks-v1")
+        let damaged = AppState(store: prefs)
+        #expect(damaged.savedLooksProblem != nil)
+        #expect(throws: SavedLookFailure.self) { try damaged.saveLook(named: "День") }
+        #expect(prefs.data(forKey: "saved-looks-v1") == malformed)
+    }
+
+    @Test @MainActor func launchFailureRestoresSavedMode() throws {
+        let suite = "KampsisTests.\(UUID().uuidString)"
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let state = AppState(store: prefs)
+        state.showsCaptureIndicator = false
+        state.captureMode = .live
+        state.captureLaunchPending = true
+        state.captureMode = .snapshot
+        state.restoreLaunch(previousIndicator: nil, previousMode: .live, reason: "test")
+        #expect(!state.captureLaunchPending && state.wantsTerminalCapture)
+        #expect(AppState(store: prefs).captureMode == .live)
+        state.captureMode = .dimOnly
+        state.restoreLaunch(previousIndicator: nil, previousMode: .live, reason: "test")
+        #expect(AppState(store: prefs).capturePausedByUser)
+        prefs.set("unrecognized-mode", forKey: "capture-mode")
+        let unknown = AppState(store: prefs)
+        unknown.captureMode = .live
+        unknown.restoreLaunch(previousIndicator: nil, previousMode: nil, reason: "test")
+        #expect(prefs.string(forKey: "capture-mode") == "unrecognized-mode")
+    }
+
     @Test @MainActor func iconVisibilityPersistsWithoutChangingEffectSettings() throws {
         let suite = "KampsisTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

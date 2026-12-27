@@ -6,9 +6,14 @@ struct SemanticVersion: Comparable, CustomStringConvertible, Sendable {
 
     init?(_ text: String) {
         let trimmed = text.hasPrefix("v") ? String(text.dropFirst()) : text
-        let numbers = trimmed.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
-        guard !numbers.isEmpty, numbers.count <= 4, numbers.allSatisfy({ ($0 ?? -1) >= 0 }) else { return nil }
-        parts = numbers.compactMap { $0 }
+        let fields = trimmed.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...4).contains(fields.count) else { return nil }
+        var values: [Int] = []
+        for field in fields {
+            guard let number = Int(field), number >= 0, String(number) == field else { return nil }
+            values.append(number)
+        }
+        parts = values
     }
 
     var description: String { parts.map(String.init).joined(separator: ".") }
